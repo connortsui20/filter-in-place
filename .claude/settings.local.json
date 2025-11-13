@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(cargo +nightly check:*)",
+      "Bash(cargo +nightly test:*)",
+      "Bash(cargo +nightly bench:*)",
+      "Bash(cargo +nightly clippy:*)"
+    ],
+    "deny": [],
+    "ask": []
+  }
+}
