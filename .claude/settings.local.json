@@ -8,7 +8,9 @@
       "Bash(RUST_BACKTRACE=0 cargo +nightly bench:*)",
       "Bash(cargo test:*)",
       "Bash(cargo asm:*)",
-      "Bash(rustc:*)"
+      "Bash(rustc:*)",
+      "Bash(git -C /home/connor/spiral/filter-in-place log --oneline --all -10)",
+      "Bash(git -C /home/connor/spiral/filter-in-place diff HEAD~1 HEAD --stat)"
     ],
     "deny": [],
     "ask": []

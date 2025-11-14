@@ -2,6 +2,9 @@
 
 use std::arch::x86_64::*;
 
+mod simd_compress;
+pub use simd_compress::SimdCompress;
+
 /// Filter a mutable slice of elements in-place depending on the given mask.
 ///
 /// The mask is represented as a slice of bytes (LSB is the first element).
