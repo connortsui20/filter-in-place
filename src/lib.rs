@@ -3,11 +3,11 @@
 use std::arch::x86_64::*;
 
 /// Filter a mutable slice of elements in-place depending on the given mask.
-/// 
+///
 /// The mask is represented as a slice of bytes (LSB is the first element).
-/// 
+///
 /// Returns the true count of the mask.
-/// 
+///
 /// This function uses a scalar implementation that simply uses a read and write pointer to write
 /// values to the correct places in memory.
 ///
@@ -15,8 +15,11 @@ use std::arch::x86_64::*;
 ///
 /// Panics if `mask.len() != data.len().div_ceil(8)`.
 pub fn filter_scalar(data: &mut [i32], mask: &[u8]) -> usize {
-    assert_eq!(mask.len(), data.len().div_ceil(8),
-               "Mask length must be data.len().div_ceil(8)");
+    assert_eq!(
+        mask.len(),
+        data.len().div_ceil(8),
+        "Mask length must be data.len().div_ceil(8)"
+    );
 
     let mut write_pos = 0;
     let data_len = data.len();
@@ -35,11 +38,11 @@ pub fn filter_scalar(data: &mut [i32], mask: &[u8]) -> usize {
 }
 
 /// Filter a mutable slice of elements in-place depending on the given mask.
-/// 
+///
 /// The mask is represented as a slice of bytes (LSB is the first element).
-/// 
+///
 /// Returns the true count of the mask.
-/// 
+///
 /// This function uses a scalar implementation that simply uses a read and write pointer to write
 /// values to the correct places in memory.
 ///
@@ -52,80 +55,114 @@ pub fn filter_scalar(data: &mut [i32], mask: &[u8]) -> usize {
 /// This function requires the AVX-512F instruction set to be available.
 /// The caller must ensure the CPU supports AVX-512F before calling this function.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-#[target_feature(enable = "avx512f")]
+#[target_feature(enable = "avx512f,popcnt")]
 pub unsafe fn filter_avx512(data: &mut [i32], mask: &[u8]) -> usize {
-    assert_eq!(mask.len(), data.len().div_ceil(8),
-               "Mask length must be data.len().div_ceil(8)");
+    assert_eq!(
+        mask.len(),
+        data.len().div_ceil(8),
+        "Mask length must be data.len().div_ceil(8)"
+    );
 
     let data_len = data.len();
     let mut write_pos = 0;
-    let mut mask_pos = 0;
 
-    unsafe {
-        // Process 16 elements at a time
-        let mut read_pos = 0;
-        while read_pos + 16 <= data_len {
-            // Extract 16 bits of mask (2 bytes)
-            let mask16 = if mask_pos + 1 < mask.len() {
-                (mask[mask_pos] as u16) | ((mask[mask_pos + 1] as u16) << 8)
-            } else if mask_pos < mask.len() {
-                mask[mask_pos] as u16
-            } else {
-                0
+    // Pre-calculate loop bounds to eliminate branch misprediction in the hot loop.
+    // This tells us exactly how many full 16-element chunks we can process.
+    let full_chunks = data_len / 16;
+    let remainder = data_len % 16;
+
+    // Process full 16-element chunks with no branches in the loop.
+    for chunk_idx in 0..full_chunks {
+        let read_pos = chunk_idx * 16;
+        let mask_pos = chunk_idx * 2;
+
+        // For all full chunks, we can safely read 2 bytes from `mask`.
+        // SAFETY: `mask_pos + 2 <= mask.len()` for all full chunks by construction.
+        let mask16 = unsafe { std::ptr::read_unaligned(mask.as_ptr().add(mask_pos) as *const u16) };
+
+        // Skip SIMD operations if there are no elements to keep.
+        // This branch is predictable since mask patterns often have runs of 0s or 1s.
+        if mask16 != 0 {
+            // Load 16 `i32` elements (512 bits) into the SIMD register.
+            // SAFETY: `read_pos + 16 <= data.len()` for all full chunks.
+            let src = unsafe { _mm512_loadu_si512(data.as_ptr().add(read_pos) as *const __m512i) };
+
+            // This AVX-512 SIMD instruction pushes all elements to the left where the mask bit = 1.
+            let filtered = _mm512_maskz_compress_epi32(mask16, src);
+
+            // Write the filtered result back to memory.
+            // SAFETY: `write_pos + popcnt(mask16) <= data.len()` since we're compacting.
+            unsafe {
+                _mm512_storeu_si512(data.as_mut_ptr().add(write_pos) as *mut __m512i, filtered)
             };
 
-            if mask16 != 0 {
-                // Load 16 elements into a 512-bit register
-                let src = _mm512_loadu_si512(data.as_ptr().add(read_pos) as *const __m512i);
-
-                // Use the mask directly - AVX-512 uses mask registers
-                let compressed = _mm512_maskz_compress_epi32(mask16, src);
-
-                // Store the compressed result
-                _mm512_storeu_si512(data.as_mut_ptr().add(write_pos) as *mut __m512i, compressed);
-
-                write_pos += mask16.count_ones() as usize;
-            }
-
-            read_pos += 16;
-            mask_pos += 2;
+            // Uses the hardware `popcount` instruction if available.
+            write_pos += mask16.count_ones() as usize;
         }
+    }
 
-        // Handle remaining elements with scalar
-        while read_pos < data_len {
-            let byte_idx = read_pos / 8;
-            let bit_idx = read_pos % 8;
+    // Handle the final partial chunk (0-15 elements).
+    if remainder > 0 {
+        let read_pos = full_chunks * 16;
+        let mask_pos = full_chunks * 2;
 
-            if byte_idx < mask.len() && (mask[byte_idx] >> bit_idx) & 1 == 1 {
-                if write_pos != read_pos {
-                    data[write_pos] = data[read_pos];
+        // We need to be careful here as we might not have 2 full bytes.
+        let mask16 = if mask_pos + 1 < mask.len() {
+            // We have 2 bytes (common case when remainder > 8).
+            // Safety: mask_pos + 2 <= mask.len() verified by condition.
+            unsafe { std::ptr::read_unaligned(mask.as_ptr().add(mask_pos) as *const u16) }
+        } else {
+            // Only 1 byte left (remainder <= 8).
+            mask[mask_pos] as u16
+        };
+
+        // Mask out bits beyond the remainder to avoid reading past data bounds.
+        let valid_mask = mask16 & ((1u16 << remainder) - 1);
+
+        if valid_mask != 0 {
+            // For the remainder, we need to be careful about reading and writing.
+            // We can't safely read or write a full 512-bit register at the boundary.
+
+            // Fall back to scalar processing for the remainder.
+            // This is simpler and safer than trying to do partial SIMD operations.
+            for i in 0..remainder {
+                let read_idx = read_pos + i;
+                let bit_idx = read_idx % 8;
+                let byte_idx = read_idx / 8;
+
+                if (mask[byte_idx] >> bit_idx) & 1 == 1 {
+                    data[write_pos] = data[read_idx];
+                    write_pos += 1;
                 }
-                write_pos += 1;
             }
-            read_pos += 1;
         }
     }
 
     write_pos
 }
 
-
 /// Filter a mutable slice of elements in-place depending on the given mask.
-/// 
+///
 /// The mask is represented as a slice of bytes (LSB is the first element).
-/// 
+///
 /// Returns the true count of the mask.
 ///
 /// # Panics
 ///
 /// Panics if `mask.len() != data.len().div_ceil(8)`.
 pub fn filter_in_place(data: &mut [i32], mask: &[u8]) -> usize {
-    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "avx512f"))]
+    #[cfg(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        target_feature = "avx512f"
+    ))]
     {
         return unsafe { filter_avx512(data, mask) };
     }
 
-    #[cfg(not(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "avx512f")))]
+    #[cfg(not(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        target_feature = "avx512f"
+    )))]
     {
         filter_scalar(data, mask)
     }
@@ -174,7 +211,10 @@ mod tests {
         let mask = vec![0xFF, 0xFF];
         let count = filter_fn(&mut data, &mask);
         assert_eq!(count, 16);
-        assert_eq!(&data[..16], &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+        assert_eq!(
+            &data[..16],
+            &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        );
 
         // Test 5: 16 elements - alternating pattern
         let mut data: Vec<i32> = (0..16).collect();
@@ -188,14 +228,17 @@ mod tests {
         let mask = vec![0xFF, 0x00, 0xFF, 0x00]; // First and third bytes
         let count = filter_fn(&mut data, &mask);
         assert_eq!(count, 16);
-        assert_eq!(&data[..16], &[0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23]);
+        assert_eq!(
+            &data[..16],
+            &[0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23]
+        );
 
         // Test 7: Non-aligned size (23 elements)
         let mut data: Vec<i32> = (0..23).collect();
         let mask = create_mask(&[
-            true, false, true, false, true, false, true, false,  // byte 0
-            false, true, false, true, false, true, false, true,  // byte 1
-            true, true, false, false, true, true, false         // byte 2 (partial)
+            true, false, true, false, true, false, true, false, // byte 0
+            false, true, false, true, false, true, false, true, // byte 1
+            true, true, false, false, true, true, false, // byte 2 (partial)
         ]);
         let count = filter_fn(&mut data, &mask);
         assert_eq!(count, 12);
@@ -213,7 +256,6 @@ mod tests {
         test_implementation(|data, mask| unsafe { filter_avx512(data, mask) });
     }
 
-
     #[test]
     fn test_runtime_dispatch() {
         test_implementation(filter_in_place);
@@ -225,12 +267,12 @@ mod tests {
 
         // Test various sizes and patterns
         let test_cases = vec![
-            (8, vec![0xAA]),                           // 8 elements, alternating
-            (16, vec![0xFF, 0xFF]),                     // 16 elements, all pass
-            (16, vec![0x00, 0x00]),                     // 16 elements, none pass
-            (32, vec![0x55, 0x55, 0x55, 0x55]),        // 32 elements, alternating
-            (24, vec![0xFF, 0x00, 0xFF]),              // 24 elements, mixed
-            (100, vec![0xFF; 13]),                      // 100 elements (needs 13 bytes)
+            (8, vec![0xAA]),                    // 8 elements, alternating
+            (16, vec![0xFF, 0xFF]),             // 16 elements, all pass
+            (16, vec![0x00, 0x00]),             // 16 elements, none pass
+            (32, vec![0x55, 0x55, 0x55, 0x55]), // 32 elements, alternating
+            (24, vec![0xFF, 0x00, 0xFF]),       // 24 elements, mixed
+            (100, vec![0xFF; 13]),              // 100 elements (needs 13 bytes)
         ];
 
         for (size, mask) in test_cases {
@@ -243,10 +285,17 @@ mod tests {
             {
                 let mut data_avx512: Vec<i32> = (0..size).collect();
                 let count_avx512 = unsafe { filter_avx512(&mut data_avx512, &mask) };
-                assert_eq!(count_scalar, count_avx512,
-                          "Count mismatch for size {}", size);
-                assert_eq!(&data_scalar[..count_scalar], &data_avx512[..count_avx512],
-                          "Data mismatch for size {}", size);
+                assert_eq!(
+                    count_scalar, count_avx512,
+                    "Count mismatch for size {}",
+                    size
+                );
+                assert_eq!(
+                    &data_scalar[..count_scalar],
+                    &data_avx512[..count_avx512],
+                    "Data mismatch for size {}",
+                    size
+                );
             }
 
             // Prevent unused variable warnings when not on x86/x86_64
