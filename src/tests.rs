@@ -125,12 +125,6 @@ fn test_all_implementations_match() {
                 size
             );
         }
-
-        // Prevent unused variable warnings when not on x86/x86_64
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-        {
-            let _ = count_scalar;
-        }
     }
 }
 

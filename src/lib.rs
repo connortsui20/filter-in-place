@@ -101,7 +101,8 @@ pub unsafe fn filter_avx512(data: &mut [i32], mask: &[u8]) -> usize {
 
         // For all full chunks, we can safely read 2 bytes from `mask`.
         // SAFETY: `mask_pos + 2 <= mask.len()` for all full chunks by construction.
-        let mask16 = unsafe { std::ptr::read_unaligned(mask.as_ptr().add(mask_pos) as *const u16) };
+        let mask16 =
+            unsafe { core::ptr::read_unaligned(mask.as_ptr().add(mask_pos) as *const u16) };
 
         // Skip SIMD operations if there are no elements to keep.
         // This branch is predictable since mask patterns often have runs of 0s or 1s.
