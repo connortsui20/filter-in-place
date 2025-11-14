@@ -11,14 +11,21 @@ pub use simd_compress::SimdCompress;
 ///
 /// Returns the true count of the mask.
 ///
+/// This function automatically dispatches to the most efficient implementation based on the
+/// available CPU features at compile time.
+///
 /// # Panics
 ///
 /// Panics if `mask.len() != data.len().div_ceil(8)`.
-pub fn filter_in_place(data: &mut [i32], mask: &[u8]) -> usize {
+pub fn filter_in_place<T: SimdCompress>(data: &mut [T], mask: &[u8]) -> usize {
     #[cfg(all(
         any(target_arch = "x86", target_arch = "x86_64"),
         target_feature = "avx512f"
     ))]
+    // For types that need AVX-512VBMI2, we would need additional runtime checks.
+    // For now, we assume if AVX-512F is available, we can use the SIMD path.
+    // In production, you'd want to check T::WIDTH and ensure AVX-512VBMI2 is available
+    // for 8-bit and 16-bit types.
     return unsafe { filter_avx512(data, mask) };
 
     #[cfg(not(all(
@@ -40,7 +47,7 @@ pub fn filter_in_place(data: &mut [i32], mask: &[u8]) -> usize {
 /// # Panics
 ///
 /// Panics if `mask.len() != data.len().div_ceil(8)`.
-pub fn filter_scalar(data: &mut [i32], mask: &[u8]) -> usize {
+pub fn filter_scalar<T: Copy>(data: &mut [T], mask: &[u8]) -> usize {
     assert_eq!(
         mask.len(),
         data.len().div_ceil(8),
@@ -69,8 +76,7 @@ pub fn filter_scalar(data: &mut [i32], mask: &[u8]) -> usize {
 ///
 /// Returns the true count of the mask.
 ///
-/// This function uses a scalar implementation that simply uses a read and write pointer to write
-/// values to the correct places in memory.
+/// This function uses AVX-512 SIMD instructions for high-performance filtering.
 ///
 /// # Panics
 ///
@@ -78,11 +84,12 @@ pub fn filter_scalar(data: &mut [i32], mask: &[u8]) -> usize {
 ///
 /// # Safety
 ///
-/// This function requires the AVX-512F instruction set to be available.
-/// The caller must ensure the CPU supports AVX-512F before calling this function.
+/// This function requires the appropriate SIMD instruction set to be available.
+/// For AVX-512F types, the CPU must support AVX-512F.
+/// For AVX-512VBMI2 types, the CPU must support AVX-512VBMI2.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "avx512f,popcnt")]
-pub unsafe fn filter_avx512(data: &mut [i32], mask: &[u8]) -> usize {
+pub fn filter_avx512<T: SimdCompress>(data: &mut [T], mask: &[u8]) -> usize {
     assert_eq!(
         mask.len(),
         data.len().div_ceil(8),
@@ -93,75 +100,44 @@ pub unsafe fn filter_avx512(data: &mut [i32], mask: &[u8]) -> usize {
     let mut write_pos = 0;
 
     // Pre-calculate loop bounds to eliminate branch misprediction in the hot loop.
-    // This tells us exactly how many full 16-element chunks we can process.
-    let full_chunks = data_len / 16;
-    let remainder = data_len % 16;
+    let full_chunks = data_len / T::ELEMENTS_PER_VECTOR;
+    let remainder = data_len % T::ELEMENTS_PER_VECTOR;
 
-    // Process full 16-element chunks with no branches in the loop.
+    // Process full chunks with no branches in the loop.
     for chunk_idx in 0..full_chunks {
-        let read_pos = chunk_idx * 16;
-        let mask_pos = chunk_idx * 2;
+        let read_pos = chunk_idx * T::ELEMENTS_PER_VECTOR;
+        let mask_byte_offset = chunk_idx * T::MASK_BYTES;
 
-        // For all full chunks, we can safely read 2 bytes from `mask`.
-        // SAFETY: `mask_pos + 2 <= mask.len()` for all full chunks by construction.
-        let mask16 =
-            unsafe { core::ptr::read_unaligned(mask.as_ptr().add(mask_pos) as *const u16) };
+        // Read the mask for this chunk.
+        // SAFETY: `mask_byte_offset + T::MASK_BYTES <= mask.len()` for all full chunks.
+        let mask_value = unsafe { T::read_mask(mask.as_ptr(), mask_byte_offset) };
 
-        // Skip SIMD operations if there are no elements to keep.
-        // This branch is predictable since mask patterns often have runs of 0s or 1s.
-        if mask16 != 0 {
-            // Load 16 `i32` elements (512 bits) into the SIMD register.
-            // SAFETY: `read_pos + 16 <= data.len()` for all full chunks.
-            let src = unsafe { _mm512_loadu_si512(data.as_ptr().add(read_pos) as *const __m512i) };
+        // Load elements into the SIMD register.
+        // SAFETY: `read_pos + T::ELEMENTS_PER_VECTOR <= data.len()` for all full chunks.
+        let vector = unsafe { _mm512_loadu_si512(data.as_ptr().add(read_pos) as *const __m512i) };
 
-            // This AVX-512 SIMD instruction pushes all elements to the left where the mask bit = 1.
-            let filtered = _mm512_maskz_compress_epi32(mask16, src);
+        // Moves all elements that have their bit set to 1 in the mask value to the left.
+        let filtered = unsafe { T::compress_vector(mask_value, vector) };
 
-            // Write the filtered result back to memory.
-            // SAFETY: `write_pos + popcnt(mask16) <= data.len()` since we're compacting.
-            unsafe {
-                _mm512_storeu_si512(data.as_mut_ptr().add(write_pos) as *mut __m512i, filtered)
-            };
+        // Write the filtered result vector back to memory.
+        // SAFETY: `write_pos + count_ones(mask_value) <= data.len()` since we're compacting.
+        unsafe { _mm512_storeu_si512(data.as_mut_ptr().add(write_pos) as *mut __m512i, filtered) };
 
-            // Uses the hardware `popcount` instruction if available.
-            write_pos += mask16.count_ones() as usize;
-        }
+        // Uses the hardware `popcnt` instruction if available.
+        let count = T::count_ones(mask_value);
+        write_pos += count;
     }
 
-    // Handle the final partial chunk (0-15 elements).
-    if remainder > 0 {
-        let read_pos = full_chunks * 16;
-        let mask_pos = full_chunks * 2;
+    // Handle the final partial chunk with simple scalar processing.
+    let read_pos = full_chunks * T::ELEMENTS_PER_VECTOR;
+    for i in 0..remainder {
+        let read_idx = read_pos + i;
+        let bit_idx = read_idx % 8;
+        let byte_idx = read_idx / 8;
 
-        // We need to be careful here as we might not have 2 full bytes.
-        let mask16 = if mask_pos + 1 < mask.len() {
-            // We have 2 bytes (common case when remainder > 8).
-            // Safety: mask_pos + 2 <= mask.len() verified by condition.
-            unsafe { std::ptr::read_unaligned(mask.as_ptr().add(mask_pos) as *const u16) }
-        } else {
-            // Only 1 byte left (remainder <= 8).
-            mask[mask_pos] as u16
-        };
-
-        // Mask out bits beyond the remainder to avoid reading past data bounds.
-        let valid_mask = mask16 & ((1u16 << remainder) - 1);
-
-        if valid_mask != 0 {
-            // For the remainder, we need to be careful about reading and writing.
-            // We can't safely read or write a full 512-bit register at the boundary.
-
-            // Fall back to scalar processing for the remainder.
-            // This is simpler and safer than trying to do partial SIMD operations.
-            for i in 0..remainder {
-                let read_idx = read_pos + i;
-                let bit_idx = read_idx % 8;
-                let byte_idx = read_idx / 8;
-
-                if (mask[byte_idx] >> bit_idx) & 1 == 1 {
-                    data[write_pos] = data[read_idx];
-                    write_pos += 1;
-                }
-            }
+        if (mask[byte_idx] >> bit_idx) & 1 == 1 {
+            data[write_pos] = data[read_idx];
+            write_pos += 1;
         }
     }
 

@@ -36,6 +36,12 @@ pub trait SimdCompress: Copy + Sized {
     ///   bytes.
     /// - The pointer arithmetic `mask_ptr.add(byte_offset)` does not overflow.
     unsafe fn read_mask(mask_ptr: *const u8, byte_offset: usize) -> Self::MaskType;
+
+    /// Count the number of set bits in a mask.
+    fn count_ones(mask: Self::MaskType) -> usize;
+
+    /// Check if a mask is zero.
+    fn mask_is_zero(mask: Self::MaskType) -> bool;
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -56,6 +62,16 @@ impl SimdCompress for i32 {
     unsafe fn read_mask(mask_ptr: *const u8, byte_offset: usize) -> Self::MaskType {
         unsafe { core::ptr::read_unaligned(mask_ptr.add(byte_offset) as *const u16) }
     }
+
+    #[inline(always)]
+    fn count_ones(mask: Self::MaskType) -> usize {
+        mask.count_ones() as usize
+    }
+
+    #[inline(always)]
+    fn mask_is_zero(mask: Self::MaskType) -> bool {
+        mask == 0
+    }
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -71,6 +87,16 @@ impl SimdCompress for u32 {
     #[inline(always)]
     unsafe fn read_mask(mask_ptr: *const u8, byte_offset: usize) -> Self::MaskType {
         unsafe { core::ptr::read_unaligned(mask_ptr.add(byte_offset) as *const u16) }
+    }
+
+    #[inline(always)]
+    fn count_ones(mask: Self::MaskType) -> usize {
+        mask.count_ones() as usize
+    }
+
+    #[inline(always)]
+    fn mask_is_zero(mask: Self::MaskType) -> bool {
+        mask == 0
     }
 }
 
@@ -92,6 +118,16 @@ impl SimdCompress for f32 {
     unsafe fn read_mask(mask_ptr: *const u8, byte_offset: usize) -> Self::MaskType {
         unsafe { core::ptr::read_unaligned(mask_ptr.add(byte_offset) as *const u16) }
     }
+
+    #[inline(always)]
+    fn count_ones(mask: Self::MaskType) -> usize {
+        mask.count_ones() as usize
+    }
+
+    #[inline(always)]
+    fn mask_is_zero(mask: Self::MaskType) -> bool {
+        mask == 0
+    }
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -112,6 +148,16 @@ impl SimdCompress for i64 {
     unsafe fn read_mask(mask_ptr: *const u8, byte_offset: usize) -> Self::MaskType {
         unsafe { *mask_ptr.add(byte_offset) }
     }
+
+    #[inline(always)]
+    fn count_ones(mask: Self::MaskType) -> usize {
+        mask.count_ones() as usize
+    }
+
+    #[inline(always)]
+    fn mask_is_zero(mask: Self::MaskType) -> bool {
+        mask == 0
+    }
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -127,6 +173,16 @@ impl SimdCompress for u64 {
     #[inline(always)]
     unsafe fn read_mask(mask_ptr: *const u8, byte_offset: usize) -> Self::MaskType {
         unsafe { *mask_ptr.add(byte_offset) }
+    }
+
+    #[inline(always)]
+    fn count_ones(mask: Self::MaskType) -> usize {
+        mask.count_ones() as usize
+    }
+
+    #[inline(always)]
+    fn mask_is_zero(mask: Self::MaskType) -> bool {
+        mask == 0
     }
 }
 
@@ -148,6 +204,16 @@ impl SimdCompress for f64 {
     unsafe fn read_mask(mask_ptr: *const u8, byte_offset: usize) -> Self::MaskType {
         unsafe { *mask_ptr.add(byte_offset) }
     }
+
+    #[inline(always)]
+    fn count_ones(mask: Self::MaskType) -> usize {
+        mask.count_ones() as usize
+    }
+
+    #[inline(always)]
+    fn mask_is_zero(mask: Self::MaskType) -> bool {
+        mask == 0
+    }
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -168,6 +234,16 @@ impl SimdCompress for i16 {
     unsafe fn read_mask(mask_ptr: *const u8, byte_offset: usize) -> Self::MaskType {
         unsafe { core::ptr::read_unaligned(mask_ptr.add(byte_offset) as *const u32) }
     }
+
+    #[inline(always)]
+    fn count_ones(mask: Self::MaskType) -> usize {
+        mask.count_ones() as usize
+    }
+
+    #[inline(always)]
+    fn mask_is_zero(mask: Self::MaskType) -> bool {
+        mask == 0
+    }
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -183,6 +259,16 @@ impl SimdCompress for u16 {
     #[inline(always)]
     unsafe fn read_mask(mask_ptr: *const u8, byte_offset: usize) -> Self::MaskType {
         unsafe { core::ptr::read_unaligned(mask_ptr.add(byte_offset) as *const u32) }
+    }
+
+    #[inline(always)]
+    fn count_ones(mask: Self::MaskType) -> usize {
+        mask.count_ones() as usize
+    }
+
+    #[inline(always)]
+    fn mask_is_zero(mask: Self::MaskType) -> bool {
+        mask == 0
     }
 }
 
@@ -204,6 +290,16 @@ impl SimdCompress for i8 {
     unsafe fn read_mask(mask_ptr: *const u8, byte_offset: usize) -> Self::MaskType {
         unsafe { core::ptr::read_unaligned(mask_ptr.add(byte_offset) as *const u64) }
     }
+
+    #[inline(always)]
+    fn count_ones(mask: Self::MaskType) -> usize {
+        mask.count_ones() as usize
+    }
+
+    #[inline(always)]
+    fn mask_is_zero(mask: Self::MaskType) -> bool {
+        mask == 0
+    }
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -219,5 +315,15 @@ impl SimdCompress for u8 {
     #[inline(always)]
     unsafe fn read_mask(mask_ptr: *const u8, byte_offset: usize) -> Self::MaskType {
         unsafe { core::ptr::read_unaligned(mask_ptr.add(byte_offset) as *const u64) }
+    }
+
+    #[inline(always)]
+    fn count_ones(mask: Self::MaskType) -> usize {
+        mask.count_ones() as usize
+    }
+
+    #[inline(always)]
+    fn mask_is_zero(mask: Self::MaskType) -> bool {
+        mask == 0
     }
 }
