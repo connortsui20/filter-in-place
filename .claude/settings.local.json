@@ -4,7 +4,8 @@
       "Bash(cargo +nightly check:*)",
       "Bash(cargo +nightly test:*)",
       "Bash(cargo +nightly bench:*)",
-      "Bash(cargo +nightly clippy:*)"
+      "Bash(cargo +nightly clippy:*)",
+      "Bash(RUST_BACKTRACE=0 cargo +nightly bench:*)"
     ],
     "deny": [],
     "ask": []
