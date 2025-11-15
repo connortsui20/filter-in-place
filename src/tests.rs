@@ -75,13 +75,13 @@ where
 
 #[test]
 fn test_scalar() {
-    test_implementation(filter_scalar::<i32>);
+    test_implementation(filter_in_place_scalar::<i32>);
 }
 
 #[test]
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn test_avx512() {
-    test_implementation(|data, mask| unsafe { filter_avx512::<i32>(data, mask) });
+    test_implementation(|data, mask| unsafe { filter_in_place_avx512::<i32>(data, mask) });
 }
 
 #[test]
@@ -106,13 +106,13 @@ fn test_all_implementations_match() {
     for (size, mask) in test_cases {
         let mut data_scalar: Vec<i32> = (0..size).collect();
 
-        let count_scalar = filter_scalar::<i32>(&mut data_scalar, &mask);
+        let count_scalar = filter_in_place_scalar::<i32>(&mut data_scalar, &mask);
 
         // Test AVX-512 on x86/x86_64
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         {
             let mut data_avx512: Vec<i32> = (0..size).collect();
-            let count_avx512 = unsafe { filter_avx512::<i32>(&mut data_avx512, &mask) };
+            let count_avx512 = unsafe { filter_in_place_avx512::<i32>(&mut data_avx512, &mask) };
             assert_eq!(
                 count_scalar, count_avx512,
                 "Count mismatch for size {}",

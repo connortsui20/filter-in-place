@@ -5,6 +5,11 @@ use std::arch::x86_64::*;
 mod simd_compress;
 pub use simd_compress::SimdCompress;
 
+pub fn filter_in_place_avx512_i32(data: &mut [i32], mask: &[u8]) -> usize {
+    // SAFETY: TODO
+    unsafe { filter_in_place_avx512(data, mask) }
+}
+
 /// Filter a mutable slice of elements in-place depending on the given mask.
 ///
 /// The mask is represented as a slice of bytes (LSB is the first element).
@@ -17,22 +22,25 @@ pub use simd_compress::SimdCompress;
 /// # Panics
 ///
 /// Panics if `mask.len() != data.len().div_ceil(8)`.
+#[inline]
 pub fn filter_in_place<T: SimdCompress>(data: &mut [T], mask: &[u8]) -> usize {
-    #[cfg(all(
-        any(target_arch = "x86", target_arch = "x86_64"),
-        target_feature = "avx512f"
-    ))]
-    // For types that need AVX-512VBMI2, we would need additional runtime checks.
-    // For now, we assume if AVX-512F is available, we can use the SIMD path.
-    // In production, you'd want to check T::WIDTH and ensure AVX-512VBMI2 is available
-    // for 8-bit and 16-bit types.
-    return unsafe { filter_avx512(data, mask) };
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        let use_simd = if T::WIDTH >= 32 {
+            // 32-bit and 64-bit types only need AVX-512F.
+            is_x86_feature_detected!("avx512f")
+        } else {
+            // 8-bit and 16-bit types need both AVX-512F and AVX-512VBMI2.
+            is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512vbmi2")
+        };
 
-    #[cfg(not(all(
-        any(target_arch = "x86", target_arch = "x86_64"),
-        target_feature = "avx512f"
-    )))]
-    return filter_scalar(data, mask);
+        if use_simd {
+            return unsafe { filter_in_place_avx512(data, mask) };
+        }
+    }
+
+    // Fall back to scalar implementation for non-x86 or when SIMD not available.
+    filter_in_place_scalar(data, mask)
 }
 
 /// Filter a mutable slice of elements in-place depending on the given mask.
@@ -47,7 +55,8 @@ pub fn filter_in_place<T: SimdCompress>(data: &mut [T], mask: &[u8]) -> usize {
 /// # Panics
 ///
 /// Panics if `mask.len() != data.len().div_ceil(8)`.
-pub fn filter_scalar<T: Copy>(data: &mut [T], mask: &[u8]) -> usize {
+#[inline]
+pub fn filter_in_place_scalar<T: Copy>(data: &mut [T], mask: &[u8]) -> usize {
     assert_eq!(
         mask.len(),
         data.len().div_ceil(8),
@@ -87,9 +96,10 @@ pub fn filter_scalar<T: Copy>(data: &mut [T], mask: &[u8]) -> usize {
 /// This function requires the appropriate SIMD instruction set to be available.
 /// For AVX-512F types, the CPU must support AVX-512F.
 /// For AVX-512VBMI2 types, the CPU must support AVX-512VBMI2.
+#[inline]
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-#[target_feature(enable = "avx512f,popcnt")]
-pub fn filter_avx512<T: SimdCompress>(data: &mut [T], mask: &[u8]) -> usize {
+#[target_feature(enable = "avx512f,avx512vbmi2,popcnt")]
+pub unsafe fn filter_in_place_avx512<T: SimdCompress>(data: &mut [T], mask: &[u8]) -> usize {
     assert_eq!(
         mask.len(),
         data.len().div_ceil(8),
